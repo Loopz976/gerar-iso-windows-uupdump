@@ -1,32 +1,5 @@
 
-Skip to content
-
-    Loopz976
-    gerar-iso-windows-uupdump
-
-Repository navigation
-
-    Code
-    Issues
-    Pull requests
-    Agents
-    Actions
-    Projects
-    Wiki
-    Security and quality
-    Insights
-    Settings
-
-Win 10 22H2 6456 - ISO-ESD-W10UI (HSL)
-Win 10 22H2 6456 - ISO-ESD-W10UI (HSL) #1
-
-    All jobs
-    Run details
-
-Workflow file for this run
-.github/workflows/w10-22h2-hsl.yml at 5534610
-
-name: Win 10 22H2 6456 - ISO-ESD-W10UI (HSL)
+name: Win 10 22H2 6456 - ISO-WIM-W10UI (HSL)
 
 on:
   workflow_dispatch:
@@ -49,23 +22,28 @@ jobs:
         rmdir /s /q D:\BASEISO 2>nul
         rmdir /s /q UUP 2>nul
         del /f /q *.iso 2>nul
+
     - name: Instalar ferramentas
       shell: cmd
       run: |
         choco install 7zip -y
         choco install aria2 -y
+
     - name: Criar pasta curta
       shell: cmd
       run: |
         mkdir D:\W10UI
+
     - name: Extrair W10UI base (CURTO)
       shell: cmd
       run: |
         7z x W10UI_RAIZ2.zip -oD:\W10UI -y
+
         if not exist D:\W10UI\Files\W10UI.cmd (
           echo ERRO W10UI
           exit /b 1
         )
+
     - name: Baixar ISO
       shell: cmd
       run: |
@@ -73,53 +51,67 @@ jobs:
         aria2c -x16 -s16 -o base.7z.002 https://github.com/Loopz976/ltsc-auto-builder/releases/download/w10-consumer-6456/w10-consumer-6456.7z.002
         aria2c -x16 -s16 -o base.7z.003 https://github.com/Loopz976/ltsc-auto-builder/releases/download/w10-consumer-6456/w10-consumer-6456.7z.003
         aria2c -x16 -s16 -o base.7z.004 https://github.com/Loopz976/ltsc-auto-builder/releases/download/w10-consumer-6456/w10-consumer-6456.7z.004
+
     - name: Extrair ISO
       shell: cmd
       run: |
         7z x base.7z.001 -y
+
     - name: Extrair ISO para BASEISO (CURTO)
       shell: cmd
       run: |
         mkdir D:\BASEISO
         7z x pt-br_windows_10_consumer_editions_version_22h2_updated_oct_2025_x64_dvd_38efd00d.iso -oD:\BASEISO -y
+
     - name: Validar WIM
       shell: cmd
       run: |
         dism /Get-WimInfo /WimFile:D:\BASEISO\sources\install.wim
+
     - name: EXPORTAR SOMENTE INDEX 2
       shell: cmd
       run: |
         dism /Export-Image /SourceImageFile:D:\BASEISO\sources\install.wim /SourceIndex:2 /DestinationImageFile:D:\BASEISO\sources\install_index2.wim /Compress:max /CheckIntegrity
+
         if errorlevel 1 (
           echo ERRO AO EXPORTAR INDEX 2
           exit /b 1
         )
+
         del /f /q D:\BASEISO\sources\install.wim
+
         ren D:\BASEISO\sources\install_index2.wim install.wim
+
         if errorlevel 1 (
           echo ERRO AO SUBSTITUIR WIM
           exit /b 1
         )
+
         dism /Get-WimInfo /WimFile:D:\BASEISO\sources\install.wim
+
         if errorlevel 1 (
           echo ERRO NA VALIDACAO FINAL DO WIM
           exit /b 1
         )
+
     - name: Preparar UUP
       shell: cmd
       run: |
         mkdir UUP
         7z x w10-22h2-upp.zip -oUUP -y
         copy /y "%ProgramData%\chocolatey\bin\aria2c.exe" UUP\files\aria2c.exe
+
     - name: Baixar updates
       shell: cmd
       working-directory: UUP
       run: |
         call uup_download_windows.cmd
+
     - name: Copiar updates
       shell: cmd
       run: |
         xcopy UUP\UUPs\* D:\W10UI\Files\ /E /H /C /I /Y
+
     - name: Preparar dirs W10UI (ESSENCIAL)
       shell: cmd
       run: |
@@ -127,10 +119,12 @@ jobs:
         mkdir D:\W10UI_MNT
         mkdir D:\W10UI_MRE
         mkdir D:\W10UI_ISO
+
     - name: Ajustar INI COMPLETO
       shell: powershell
       run: |
         $ini = "D:\W10UI\Files\W10UI.ini"
+
         $txt = Get-Content $ini -Raw
         $txt = $txt -replace '(?im)^Target\s*=.*$', 'Target        =D:\BASEISO'
         $txt = $txt -replace '(?im)^Repo\s*=.*$', 'Repo          =D:\W10UI\Files'
@@ -140,26 +134,32 @@ jobs:
         $txt = $txt -replace '(?im)^ISODir\s*=.*$', 'ISODir        =D:\W10UI_ISO'
         $txt = $txt -replace '(?im)^AutoStart\s*=.*$', 'AutoStart     =1'
         $txt = $txt -replace '(?im)^ISO\s*=.*$', 'ISO           =1'
+
         Set-Content $ini $txt -Encoding ASCII
+
     - name: Limpeza DISM
       shell: cmd
       run: |
         dism /Cleanup-Wim
+
     - name: Rodar W10UI (AGORA FUNCIONA)
       shell: cmd
       working-directory: D:\W10UI\Files
       run: |
         call W10UI.cmd
+
     - name: Pegar ISO final
       id: iso
       shell: powershell
       run: |
         $iso = Get-ChildItem D:\W10UI_ISO -Filter *.iso | Sort-Object LastWriteTime -Descending | Select-Object -First 1
         "iso=$($iso.FullName)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
     - name: Compactar
       shell: cmd
       run: |
         7z a -tzip -v1900m W1022H26456ESDISOW10UI.7z "${{ steps.iso.outputs.iso }}"
+
     - name: Release
       uses: ncipollo/release-action@v1
       with:
