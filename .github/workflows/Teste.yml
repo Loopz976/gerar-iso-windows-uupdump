@@ -1,0 +1,537 @@
+
+name: Windows 10 22H2 HSL - Microsoft DISM Build 7850
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_iso_sha256:
+        description: "SHA256 oficial da ISO original (64 caracteres)"
+        required: true
+        type: string
+
+      ssu5031539_url:
+        description: "URL direta Microsoft da SSU KB5031539 x64 (.msu)"
+        required: true
+        type: string
+
+      lcu5062554_url:
+        description: "URL direta Microsoft da LCU KB5062554 x64 (.msu)"
+        required: true
+        type: string
+
+      kb5136493_url:
+        description: "URL direta Microsoft da KB5136493 x64 (.msu)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 360
+
+    env:
+      WORK: D:\W10BUILD
+      ISO_NAME: Win10_22H2_BrazilianPortuguese_x64v1.iso
+      OUTPUT: W1022H2_HSL_19045.7850
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+    steps:
+    - name: Preparar ambiente
+      shell: powershell
+      run: |
+        $ErrorActionPreference = "Stop"
+
+        Remove-Item D:\W10BUILD -Recurse -Force -ErrorAction SilentlyContinue
+        New-Item D:\W10BUILD -ItemType Directory -Force | Out-Null
+
+        $paths = @(
+          "D:\W10BUILD\parts",
+          "D:\W10BUILD\source",
+          "D:\W10BUILD\iso",
+          "D:\W10BUILD\mount",
+          "D:\W10BUILD\updates",
+          "D:\W10BUILD\final",
+          "D:\W10BUILD\split"
+        )
+
+        foreach ($p in $paths) {
+          New-Item $p -ItemType Directory -Force | Out-Null
+        }
+
+        $hash = "${{ inputs.expected_iso_sha256 }}".Trim().ToUpper()
+
+        if ($hash -notmatch '^[A-F0-9]{64}$') {
+          throw "SHA256 informado inválido."
+        }
+
+        "EXPECTED_ISO_HASH=$hash" |
+          Out-File $env:GITHUB_ENV -Append -Encoding utf8
+
+    - name: Validar ferramentas do Windows
+      shell: powershell
+      run: |
+        $ErrorActionPreference = "Stop"
+
+        $dism = Get-Command dism.exe -ErrorAction Stop
+        Write-Host "DISM: $($dism.Source)"
+
+        $seven = @(
+          "$env:ProgramFiles\7-Zip\7z.exe",
+          "${env:ProgramFiles(x86)}\7-Zip\7z.exe"
+        ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+
+        if (!$seven) {
+          throw "7-Zip não encontrado no runner. Necessário somente para extrair os volumes 7z."
+        }
+
+        "SEVENZIP=$seven" |
+          Out-File $env:GITHUB_ENV -Append -Encoding utf8
+
+        Write-Host "7-Zip será utilizado exclusivamente para extração."
+
+    - name: Baixar as três partes da ISO
+      shell: powershell
+      run: |
+        $ErrorActionPreference = "Stop"
+
+        $base = "https://github.com/Loopz976/ltsc-auto-builder/releases/download/win10-22h2-consumer-ptbr"
+
+        $files = @(
+          "Win10_22H2_BrazilianPortuguese_x64v1.iso.7z.001",
+          "Win10_22H2_BrazilianPortuguese_x64v1.iso.7z.002",
+          "Win10_22H2_BrazilianPortuguese_x64v1.iso.7z.003"
+        )
+
+        foreach ($file in $files) {
+          $url = "$base/$file"
+          $dest = "D:\W10BUILD\parts\$file"
+
+          Invoke-WebRequest -Uri $url -OutFile $dest
+
+          if (!(Test-Path $dest) -or (Get-Item $dest).Length -eq 0) {
+            throw "Download incompleto: $file"
+          }
+        }
+
+    - name: Testar volumes e extrair ISO original
+      shell: powershell
+      run: |
+        $ErrorActionPreference = "Stop"
+
+        & $env:SEVENZIP t "D:\W10BUILD\parts\Win10_22H2_BrazilianPortuguese_x64v1.iso.7z.001"
+
+        if ($LASTEXITCODE -ne 0) {
+          throw "Falha na integridade dos volumes."
+        }
+
+        & $env:SEVENZIP x `
+          "D:\W10BUILD\parts\Win10_22H2_BrazilianPortuguese_x64v1.iso.7z.001" `
+          "-oD:\W10BUILD\source" -y
+
+        if ($LASTEXITCODE -ne 0) {
+          throw "Falha ao extrair a ISO."
+        }
+
+        $iso = "D:\W10BUILD\source\$env:ISO_NAME"
+
+        if (!(Test-Path $iso)) {
+          throw "ISO original não encontrada."
+        }
+
+        $actual = (Get-FileHash $iso -Algorithm SHA256).Hash.ToUpper()
+
+        Write-Host "SHA256 ISO: $actual"
+
+        if ($actual -ne $env:EXPECTED_ISO_HASH) {
+          throw "SHA256 diferente da referência informada. Build cancelado."
+        }
+
+    - name: Extrair conteúdo da ISO
+      shell: powershell
+      run: |
+        $ErrorActionPreference = "Stop"
+
+        & $env:SEVENZIP x `
+          "D:\W10BUILD\source\$env:ISO_NAME" `
+          "-oD:\W10BUILD\iso" -y
+
+        if ($LASTEXITCODE -ne 0) {
+          throw "Falha ao extrair a ISO."
+        }
+
+        if (!(Test-Path D:\W10BUILD\iso\sources\install.wim)) {
+          throw "install.wim não encontrado."
+        }
+
+    - name: Validar imagem original
+      shell: powershell
+      run: |
+        $ErrorActionPreference = "Stop"
+
+        dism /Get-WimInfo /WimFile:D:\W10BUILD\iso\sources\install.wim
+
+        if ($LASTEXITCODE -ne 0) {
+          throw "Falha ao consultar o WIM."
+        }
+
+    - name: Exportar somente índice 2
+      shell: powershell
+      run: |
+        $ErrorActionPreference = "Stop"
+
+        dism /Export-Image `
+          /SourceImageFile:D:\W10BUILD\iso\sources\install.wim `
+          /SourceIndex:2 `
+          /DestinationImageFile:D:\W10BUILD\final\install.wim `
+          /Compress:max /CheckIntegrity
+
+        if ($LASTEXITCODE -ne 0) {
+          throw "Falha ao exportar o índice 2."
+        }
+
+        dism /Get-WimInfo /WimFile:D:\W10BUILD\final\install.wim
+
+        if ($LASTEXITCODE -ne 0) {
+          throw "Falha na validação do WIM exportado."
+        }
+
+    - name: Validar edição e idioma
+      shell: powershell
+      run: |
+        $ErrorActionPreference = "Stop"
+
+        $info = dism /Get-WimInfo /WimFile:D:\W10BUILD\final\install.wim /Index:1 |
+          Out-String
+
+        if ($info -notmatch "CoreSingleLanguage|Home Single Language") {
+          throw "A imagem exportada não é Home Single Language."
+        }
+
+        if ($info -notmatch "x64|amd64") {
+          throw "Arquitetura x64 não confirmada."
+        }
+
+        if ($info -notmatch "pt-BR|Portuguese \(Brazil\)") {
+          throw "Idioma português brasileiro não confirmado."
+        }
+
+    - name: Baixar pacotes Microsoft
+      shell: powershell
+      run: |
+        $ErrorActionPreference = "Stop"
+
+        $packages = @(
+          @{
+            Name = "KB5031539.msu"
+            Url = "${{ inputs.ssu5031539_url }}"
+          },
+          @{
+            Name = "KB5062554.msu"
+            Url = "${{ inputs.lcu5062554_url }}"
+          },
+          @{
+            Name = "KB5136493.msu"
+            Url = "${{ inputs.kb5136493_url }}"
+          }
+        )
+
+        foreach ($pkg in $packages) {
+          $uri = [uri]$pkg.Url
+
+          if ($uri.Scheme -ne "https" -or
+              $uri.Host -notmatch '(^|\.)(microsoft\.com|windowsupdate\.com)$') {
+            throw "URL não pertence a um domínio Microsoft permitido: $($pkg.Name)"
+          }
+
+          $dest = "D:\W10BUILD\updates\$($pkg.Name)"
+
+          Invoke-WebRequest -Uri $pkg.Url -OutFile $dest
+
+          if (!(Test-Path $dest) -or (Get-Item $dest).Length -eq 0) {
+            throw "Download inválido: $($pkg.Name)"
+          }
+
+          Write-Host "$($pkg.Name): $((Get-FileHash $dest -Algorithm SHA256).Hash)"
+        }
+
+    - name: Montar imagem
+      shell: powershell
+      run: |
+        $ErrorActionPreference = "Stop"
+
+        dism /Mount-Wim `
+          /WimFile:D:\W10BUILD\final\install.wim `
+          /Index:1 `
+          /MountDir:D:\W10BUILD\mount
+
+        if ($LASTEXITCODE -ne 0) {
+          throw "Falha ao montar o WIM."
+        }
+
+    - name: Integrar SSU KB5031539
+      shell: powershell
+      run: |
+        $ErrorActionPreference = "Stop"
+
+        dism /Image:D:\W10BUILD\mount `
+          /Add-Package `
+          /PackagePath:D:\W10BUILD\updates\KB5031539.msu
+
+        if ($LASTEXITCODE -ne 0) {
+          throw "Falha ao integrar KB5031539."
+        }
+
+    - name: Integrar LCU pré-requisito KB5062554
+      shell: powershell
+      run: |
+        $ErrorActionPreference = "Stop"
+
+        dism /Image:D:\W10BUILD\mount `
+          /Add-Package `
+          /PackagePath:D:\W10BUILD\updates\KB5062554.msu
+
+        if ($LASTEXITCODE -ne 0) {
+          throw "KB5062554 não aplicável ou falha de instalação. Build cancelado."
+        }
+
+    - name: Extrair KB5136493 e validar SSU
+      shell: powershell
+      run: |
+        $ErrorActionPreference = "Stop"
+
+        New-Item D:\W10BUILD\updates\KB5136493 -ItemType Directory -Force |
+          Out-Null
+
+        expand -F:* `
+          D:\W10BUILD\updates\KB5136493.msu `
+          D:\W10BUILD\updates\KB5136493
+
+        if ($LASTEXITCODE -ne 0) {
+          throw "Falha ao extrair KB5136493."
+        }
+
+        $ssu = Get-ChildItem D:\W10BUILD\updates\KB5136493 `
+          -Filter "SSU-19041.7838-x64.cab"
+
+        $lcu = Get-ChildItem D:\W10BUILD\updates\KB5136493 `
+          -Filter "Windows10.0-KB5136493-x64.cab"
+
+        if (!$ssu -or !$lcu) {
+          throw "SSU ou LCU esperada não encontrada."
+        }
+
+    - name: Integrar SSU 19041.7838
+      shell: powershell
+      run: |
+        $ErrorActionPreference = "Stop"
+
+        dism /Image:D:\W10BUILD\mount `
+          /Add-Package `
+          /PackagePath:D:\W10BUILD\updates\KB5136493\SSU-19041.7838-x64.cab
+
+        if ($LASTEXITCODE -ne 0) {
+          throw "Falha ao integrar SSU 19041.7838."
+        }
+
+    - name: Integrar KB5136493
+      shell: powershell
+      run: |
+        $ErrorActionPreference = "Stop"
+
+        dism /Image:D:\W10BUILD\mount `
+          /Add-Package `
+          /PackagePath:D:\W10BUILD\updates\KB5136493\Windows10.0-KB5136493-x64.cab
+
+        if ($LASTEXITCODE -ne 0) {
+          throw "KB5136493 não aplicável à imagem ou falha de instalação. Publicação cancelada."
+        }
+
+    - name: Verificar pacotes instalados
+      shell: powershell
+      run: |
+        $ErrorActionPreference = "Stop"
+
+        dism /Image:D:\W10BUILD\mount /Get-Packages |
+          Tee-Object D:\W10BUILD\final\packages.txt
+
+        if ($LASTEXITCODE -ne 0) {
+          throw "Falha ao consultar os pacotes."
+        }
+
+        $packages = Get-Content D:\W10BUILD\final\packages.txt -Raw
+
+        if ($packages -notmatch "5136493") {
+          throw "KB5136493 não consta na lista de pacotes."
+        }
+
+        if ($packages -notmatch "7838") {
+          throw "SSU 19041.7838 não consta na lista."
+        }
+
+    - name: Salvar imagem atualizada
+      shell: powershell
+      run: |
+        $ErrorActionPreference = "Stop"
+
+        dism /Unmount-Wim `
+          /MountDir:D:\W10BUILD\mount `
+          /Commit
+
+        if ($LASTEXITCODE -ne 0) {
+          throw "Falha ao salvar WIM."
+        }
+
+        dism /Get-WimInfo /WimFile:D:\W10BUILD\final\install.wim
+
+        if ($LASTEXITCODE -ne 0) {
+          throw "Falha na validação final."
+        }
+
+    - name: Substituir WIM na ISO
+      shell: powershell
+      run: |
+        $ErrorActionPreference = "Stop"
+
+        Copy-Item `
+          D:\W10BUILD\final\install.wim `
+          D:\W10BUILD\iso\sources\install.wim `
+          -Force
+
+        dism /Get-WimInfo /WimFile:D:\W10BUILD\iso\sources\install.wim
+
+        if ($LASTEXITCODE -ne 0) {
+          throw "WIM final inválido."
+        }
+
+    - name: Localizar oscdimg do Windows ADK
+      shell: powershell
+      run: |
+        $ErrorActionPreference = "Stop"
+
+        $oscdimg = Get-ChildItem `
+          "C:\Program Files (x86)\Windows Kits\10\Assessment and Deployment Kit" `
+          -Filter oscdimg.exe -Recurse -ErrorAction SilentlyContinue |
+          Select-Object -First 1
+
+        if (!$oscdimg) {
+          throw "oscdimg não encontrado. Instale o Windows ADK Deployment Tools no runner."
+        }
+
+        "OSCDIMG=$($oscdimg.FullName)" |
+          Out-File $env:GITHUB_ENV -Append -Encoding utf8
+
+    - name: Criar ISO inicializável
+      shell: powershell
+      run: |
+        $ErrorActionPreference = "Stop"
+
+        $boot = "D:\W10BUILD\iso\boot\etfsboot.com"
+        $efi = "D:\W10BUILD\iso\efi\microsoft\boot\efisys.bin"
+
+        if (!(Test-Path $boot) -or !(Test-Path $efi)) {
+          throw "Arquivos de boot BIOS/UEFI não encontrados."
+        }
+
+        $output = "D:\W10BUILD\final\$env:OUTPUT.iso"
+
+        & $env:OSCDIMG `
+          -m -o -u2 -udfver102 `
+          "-bootdata:2#p0,e,b$boot#pEF,e,b$efi" `
+          D:\W10BUILD\iso $output
+
+        if ($LASTEXITCODE -ne 0 -or !(Test-Path $output)) {
+          throw "Falha na criação da ISO."
+        }
+
+        "FINAL_ISO=$output" |
+          Out-File $env:GITHUB_ENV -Append -Encoding utf8
+
+    - name: Gerar SHA256 da ISO final
+      shell: powershell
+      run: |
+        $ErrorActionPreference = "Stop"
+
+        Get-FileHash $env:FINAL_ISO -Algorithm SHA256 |
+          Format-List |
+          Out-File D:\W10BUILD\final\SHA256_ISO.txt
+
+        Get-FileHash $env:FINAL_ISO -Algorithm SHA256 |
+          Format-Table -AutoSize
+
+    - name: Dividir ISO em partes de 1900 MB
+      shell: powershell
+      run: |
+        $ErrorActionPreference = "Stop"
+
+        $source = [System.IO.File]::OpenRead($env:FINAL_ISO)
+        $chunkSize = 1900MB
+        $buffer = New-Object byte[] (4MB)
+        $index = 1
+
+        try {
+          while ($source.Position -lt $source.Length) {
+            $name = "W1022H2_HSL_19045.7850.part{0:D3}" -f $index
+            $path = "D:\W10BUILD\split\$name"
+
+            $dest = [System.IO.File]::Create($path)
+
+            try {
+              $remaining = [Math]::Min(
+                $chunkSize,
+                $source.Length - $source.Position
+              )
+
+              while ($remaining -gt 0) {
+                $read = $source.Read(
+                  $buffer, 0,
+                  [int][Math]::Min($buffer.Length, $remaining)
+                )
+
+                if ($read -le 0) { break }
+
+                $dest.Write($buffer, 0, $read)
+                $remaining -= $read
+              }
+            }
+            finally {
+              $dest.Dispose()
+            }
+
+            $index++
+          }
+        }
+        finally {
+          $source.Dispose()
+        }
+
+        $parts = Get-ChildItem D:\W10BUILD\split\*.part*
+
+        if (!$parts) {
+          throw "Nenhuma parte criada."
+        }
+
+        $parts | Get-FileHash -Algorithm SHA256 |
+          Format-Table -AutoSize |
+          Out-File D:\W10BUILD\final\SHA256_PARTS.txt
+
+    - name: Publicar Release
+      shell: powershell
+      run: |
+        $ErrorActionPreference = "Stop"
+
+        $tag = "W10-22H2-HSL-7850-${{ github.run_number }}"
+
+        gh release create $tag `
+          D:\W10BUILD\split\*.part* `
+          D:\W10BUILD\final\SHA256_ISO.txt `
+          D:\W10BUILD\final\SHA256_PARTS.txt `
+          D:\W10BUILD\final\packages.txt `
+          --title "Windows 10 22H2 HSL 19045.7850" `
+          --notes "Windows 10 22H2 Home Single Language x64 PT-BR. WIM atualizado por DISM. Pacotes e hashes disponíveis nos arquivos da Release."
+
+        if ($LASTEXITCODE -ne 0) {
+          throw "Falha na publicação da Release."
+        }
