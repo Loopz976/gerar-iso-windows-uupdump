@@ -1,4 +1,4 @@
-name: Win 10 1809 316 - ISO-ESD-W10UI (LTSC)
+name: Win 10 1809 316 - ISO-WIM-W10UI (LTSC)
 
 on:
   workflow_dispatch:
@@ -36,7 +36,7 @@ jobs:
     - name: Extrair W10UI base (CURTO)
       shell: cmd
       run: |
-        7z x W10UI_RAIZ.zip -oD:\W10UI -y
+        7z x W10UI_RAIZ_WIM.zip -oD:\W10UI -y
 
         if not exist D:\W10UI\Files\W10UI.cmd (
           echo ERRO W10UI
