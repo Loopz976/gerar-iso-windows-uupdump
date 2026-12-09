@@ -1,5 +1,5 @@
 
-name: Win 10 22H2 - ISO-WIM-W10UI (HSL) OM
+name: Win 10 22H2 - ISO-ESD-W10UI (HSL) OM
 
 on:
   workflow_dispatch:
